@@ -1,0 +1,8 @@
+{
+  "name": "LBF Files",
+  "exe": "lbffiles",
+  "package": "lbf-files",
+  "shellextPackage": "",
+  "shellextDll": "",
+  "wingetId": "LBF-Tools.Files"
+}
