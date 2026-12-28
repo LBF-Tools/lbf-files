@@ -2,6 +2,8 @@
 
 ## 1.0.0 — unreleased
 
+- Fix: renaming a file on disk with "Hide extensions for known file types" on no longer doubles the extension
+  (`a.txt` → `b.txt` gave `b.txt.txt`); disk renames now pass the exact file name to the shell.
 - Column customization: Date created, Attributes and Extension columns; show/hide from the header's context menu;
   order and widths (stored DPI-independent) kept in settings; "Reset columns".
 - Bookmarks: a ★ section at the top of the tree, Ctrl+B to toggle, Ctrl+1…9 to jump, tree context menu (bookmark,

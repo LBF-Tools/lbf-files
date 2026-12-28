@@ -183,11 +183,16 @@ pub fn open(hwnd: HWND, item: &Pidl) -> bool {
     unsafe { ShellExecuteExW(&mut ei).is_ok() }
 }
 
-/// Renames an item in place (the shell handles extensions, conflicts and undo).
-pub fn rename(hwnd: HWND, folder: &IShellFolder, item: &Child, new_name: &str) -> windows::core::Result<()> {
+/// Renames an item in place (the shell handles conflicts and undo).
+///
+/// `exact`: `new_name` is the full file name, extension included (disk folders, where the list shows real
+/// file names). Without it the name is taken "for editing", and when Explorer hides known extensions the
+/// shell keeps the old one: renaming `a.txt` to `b.txt` would give `b.txt.txt`.
+pub fn rename(hwnd: HWND, folder: &IShellFolder, item: &Child, new_name: &str, exact: bool) -> windows::core::Result<()> {
     let w = lbf_win::wide(new_name);
+    let kind = if exact { SHGDN_FORPARSING } else { SHGDN_FOREDITING };
     // SAFETY: valid folder and child.
-    unsafe { folder.SetNameOf(Some(hwnd), item.as_ptr(), PCWSTR(w.as_ptr()), SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FOREDITING.0), None) }
+    unsafe { folder.SetNameOf(Some(hwnd), item.as_ptr(), PCWSTR(w.as_ptr()), SHGDNF(SHGDN_INFOLDER.0 | kind.0), None) }
 }
 
 /// Creates "New folder", "New folder (2)", … in a disk folder and returns its name.
@@ -369,7 +374,7 @@ mod tests {
         // Rename through the shell.
         let kids = children(&folder, &["a.txt".into()]);
         assert_eq!(kids.len(), 1);
-        rename(HWND::default(), &folder, &kids[0], "b.txt").unwrap();
+        rename(HWND::default(), &folder, &kids[0], "b.txt", true).unwrap();
         assert!(dir.join("b.txt").exists() && !dir.join("a.txt").exists());
         // (Verbs such as copy are not run here: they would touch the real clipboard.)
         assert!(menu_object(HWND::default(), &folder, &children(&folder, &["b.txt".into()])).is_some());

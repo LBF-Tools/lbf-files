@@ -2048,7 +2048,7 @@ impl Handler for App {
                 if let Some(folder) = self.panes[p].at().folder() {
                     let kid = if self.panes[p].on_disk { ops::children(&folder, &[old]).pop() } else { self.panes[p].entries[i].child.clone() };
                     if let Some(k) = kid {
-                        match ops::rename(w.hwnd, &folder, &k, new.trim()) {
+                        match ops::rename(w.hwnd, &folder, &k, new.trim(), self.panes[p].on_disk) {
                             Ok(()) => {
                                 self.panes[p].select = vec![new.trim().to_string()];
                                 self.load(w, p);
