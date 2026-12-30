@@ -32,14 +32,9 @@ pub fn extract_here(archive: &Path) -> Result<PathBuf, String> {
     let parent = archive.parent().ok_or("no folder")?;
     let entries = lbf_archive::list(archive, None).map_err(|e| e.to_string())?;
     let dest = lbf_archive::smart_dest(archive, &entries, parent);
-    lbf_archive::extract(archive, &dest, None, &mut |_, _| true).map_err(|e| e.to_string())?;
-    // Extracted straight into the parent (one top folder inside): that folder is what appeared.
-    if dest == parent
-        && let Some(top) = entries.first().and_then(|e| e.name.split(['/', '\\']).next().map(String::from))
-    {
-        return Ok(parent.join(top));
-    }
-    Ok(dest)
+    let report = lbf_archive::unpack(archive, &dest, None, &mut |_, _| true).map_err(|e| e.to_string())?;
+    // Extracted straight into the parent: what appeared there (with a number if the name was taken).
+    Ok(if dest == parent { report.top.unwrap_or(dest) } else { dest })
 }
 
 pub fn is_archive(p: &Path) -> bool {
