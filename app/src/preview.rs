@@ -77,6 +77,9 @@ fn looks_text(p: &Path) -> bool {
 /// How to show a disk item (folders and virtual items always get a thumbnail).
 pub fn kind(path: Option<&Path>, dir: bool) -> Kind {
     let Some(p) = path.filter(|_| !dir) else { return Kind::Thumbnail };
+    if crate::tools::in_cloud(p) {
+        return Kind::Thumbnail;
+    }
     let e = ext(p);
     // Archives list their contents (the shell's zip preview shows only a thumbnail).
     if lbf_archive::detect(p).is_some() && !matches!(e.as_str(), "docx" | "xlsx" | "pptx" | "odt" | "epub" | "jar" | "apk") {

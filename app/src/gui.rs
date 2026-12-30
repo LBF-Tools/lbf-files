@@ -8,7 +8,7 @@ use crate::ops::{self, Choice, DropInfo, DropTarget, OURS};
 use crate::shell::{self, Child, Entry, Listing, Pidl};
 use crate::thumbs::{Done, Job, Pool, Target};
 use lbf_core::{AppPaths, settings as cfg};
-use lbf_i18n::{Arg, format_size, num, tr, tr_args};
+use lbf_i18n::{Arg, count, format_size, num, tr, tr_args};
 use lbf_ui::dialogs::{self, Icon};
 use lbf_ui::layout::Rect;
 use lbf_ui::theme::TextColor;
@@ -76,6 +76,9 @@ const ID_PREV_IMG: u16 = 132;
 const ID_PREV_HOST: u16 = 133;
 const MSG_SEARCH: u32 = lbf_ui::WM_TOOL + 5;
 const MSG_SIZES: u32 = lbf_ui::WM_TOOL + 6;
+/// Select the name without its extension: posted, because the list selects everything after telling us.
+const MSG_EDIT_STEM: u32 = lbf_ui::WM_TOOL + 12;
+const MSG_RENAMED: u32 = lbf_ui::WM_TOOL + 9;
 const MSG_OPDONE: u32 = lbf_ui::WM_TOOL + 7;
 const MSG_PREVIEW: u32 = lbf_ui::WM_TOOL + 8;
 // Our own context-menu items.
@@ -127,6 +130,9 @@ struct Pane {
     list: ListView,
     tab_btns: Vec<Ctl>,
     entries: Vec<Entry>,
+    /// All entries in the order of the chosen column.
+    order: Vec<usize>,
+    /// The entries shown (filtered), in that order.
     rows: Vec<usize>,
     on_disk: bool,
     gen_: u64,
@@ -141,11 +147,36 @@ struct Pane {
     drop: Rc<RefCell<DropInfo>>,
     /// Names to select once the listing arrives (refresh keeps the selection; "up" selects where we came from).
     select: Vec<String>,
+    /// Start renaming the selected item once the listing arrives (a new folder).
+    rename_new: bool,
+    /// The folder `entries` belong to.
+    shown: Option<Pidl>,
+    /// The item whose name is being edited: the list can change meanwhile.
+    editing: Option<Editing>,
     /// The query whose results are shown instead of the folder.
     search: Option<String>,
 }
 
+/// An item, independent of its row.
+struct Editing {
+    name: String,
+    child: Option<Child>,
+    full: Option<PathBuf>,
+}
+
 impl Pane {
+    /// Empties the list. What is shown must always belong to the current folder: commands act on what is shown.
+    fn empty(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.rows.clear();
+        clear_selection(self.list.0);
+        self.list.set_item_count(0);
+        let mut d = self.drop.borrow_mut();
+        d.rows.clear();
+        d.folder = Some(self.tabs[self.cur].at.clone());
+    }
+
     fn tab(&self) -> &Tab {
         &self.tabs[self.cur]
     }
@@ -266,11 +297,11 @@ fn expand_env(s: &str) -> String {
 }
 
 /// Explorer's ordering for a column (folders always first).
-fn order(entries: &mut Vec<Entry>, (col, asc): (Col, bool)) {
+fn order(entries: &[Entry], (col, asc): (Col, bool)) -> Vec<usize> {
     let ext = |e: &Entry| {
         if e.dir { String::new() } else { std::path::Path::new(&e.name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default() }
     };
-    shell::sort_entries(entries, |a, b, by_name| {
+    shell::sorted(entries, |a, b, by_name| {
         let o = match col {
             Col::Modified => b.dir.cmp(&a.dir).then(a.mtime.cmp(&b.mtime)),
             Col::Created => b.dir.cmp(&a.dir).then(a.ctime.cmp(&b.ctime)),
@@ -283,7 +314,7 @@ fn order(entries: &mut Vec<Entry>, (col, asc): (Col, bool)) {
         }
         .then_with(|| b.dir.cmp(&a.dir).then(by_name));
         if asc || a.dir != b.dir { o } else { o.reverse() }
-    });
+    })
 }
 
 impl App {
@@ -320,6 +351,7 @@ impl App {
             list,
             tab_btns: vec![],
             entries: vec![],
+            order: vec![],
             rows: vec![],
             on_disk: false,
             gen_: 0,
@@ -332,6 +364,9 @@ impl App {
             asked: HashSet::new(),
             drop,
             select: vec![],
+            rename_new: false,
+            shown: None,
+            editing: None,
             search: None,
         };
         if idx < self.panes.len() {
@@ -450,6 +485,19 @@ impl App {
         pane.loading = true;
         pane.thumbs.clear();
         pane.asked.clear();
+        if was_search || pane.shown.as_ref() != Some(pane.at()) {
+            // Another folder: the old items must not stand under its name, not even for a moment.
+            pane.empty();
+            pane.shown = Some(pane.at().clone());
+        }
+        if self.panes.iter().all(|p| p.thumbs.is_empty()) {
+            // Nothing refers to the old thumbnails any more (slot 0 is the blank one).
+            // SAFETY: our own image list.
+            unsafe {
+                let _ = ImageList_SetImageCount(HIMAGELIST(self.thumb_list), 1);
+            }
+        }
+        let pane = &mut self.panes[p];
         if let Some(pool) = &self.pool {
             pool.set_gen(p, pane.gen_);
         }
@@ -473,9 +521,9 @@ impl App {
         std::thread::spawn(move || {
             let _com = lbf_win::com::ComGuard::sta();
             // Sorted here, so even 25,000-item folders do not hold up the window.
-            let r = shell::list(&at, hidden).map(|mut l| {
-                order(&mut l.entries, sort);
-                l
+            let r = shell::list(&at, hidden).map(|l| {
+                let o = order(&l.entries, sort);
+                (l, o)
             });
             h.post(MSG_LISTED, (p, g, r));
         });
@@ -548,14 +596,21 @@ impl App {
     /// Re-sorts (column click) and re-filters; listings arrive already sorted from the background.
     fn sort_and_filter(&mut self, p: usize, resort: bool) {
         let pane = &mut self.panes[p];
+        // The list keeps row numbers, which mean other items now: the selection goes with the items.
+        let sel: HashSet<usize> = pane.list.selected().into_iter().filter_map(|r| pane.rows.get(r as usize).copied()).collect();
+        clear_selection(pane.list.0);
         if resort {
-            order(&mut pane.entries, pane.sort);
+            pane.order = order(&pane.entries, pane.sort);
         }
         let q = lbf_text::fold(&pane.filter);
-        pane.rows = (0..pane.entries.len()).filter(|&i| q.is_empty() || lbf_text::fold(&pane.entries[i].name).contains(&q)).collect();
-        pane.thumbs.clear();
-        pane.asked.clear();
+        pane.rows = pane.order.iter().copied().filter(|&i| q.is_empty() || lbf_text::fold(&pane.entries[i].name).contains(&q)).collect();
         pane.list.set_item_count(pane.rows.len());
+        if !sel.is_empty() {
+            for (r, _) in pane.rows.iter().enumerate().filter(|(_, i)| sel.contains(i)) {
+                let it = LVITEMW { stateMask: LVIS_SELECTED, state: LVIS_SELECTED, ..Default::default() };
+                send(pane.list.0, LVM_SETITEMSTATE, r, &it as *const _ as isize);
+            }
+        }
         let mut d = pane.drop.borrow_mut();
         d.folder = Some(pane.at().clone());
         d.rows = pane.rows.iter().map(|&i| (pane.entries[i].name.clone(), pane.entries[i].dir)).collect();
@@ -639,7 +694,8 @@ impl App {
         let pane = &self.panes[p];
         let Some(e) = pane.rows.get(row).and_then(|&i| pane.entries.get(i)) else { return String::new() };
         match pane.cols.get(col as usize) {
-            Some(Col::Name) => e.name.clone(),
+            // (With direction marks in Persian; renaming works with the plain name, see `select_stem`.)
+            Some(Col::Name) => lbf_i18n::ltr(&e.name),
             Some(Col::Modified) => when(e.mtime),
             Some(Col::Created) => when(e.ctime),
             Some(Col::Type) => e.kind.clone(),
@@ -652,7 +708,7 @@ impl App {
                     std::path::Path::new(&e.name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default()
                 }
             }
-            Some(Col::Folder) => e.full.as_ref().and_then(|f| f.parent()).map(|d| d.display().to_string()).unwrap_or_default(),
+            Some(Col::Folder) => e.full.as_ref().and_then(|f| f.parent()).map(|d| lbf_i18n::ltr(&d.display().to_string())).unwrap_or_default(),
             None => String::new(),
         }
     }
@@ -665,18 +721,21 @@ impl App {
             return;
         }
         let sel = self.selected(self.focus);
-        let mut s = tr_args("items", &[("count", Arg::Str(num(pane.rows.len())))]);
+        let mut s = tr_args("items", &counted(pane.rows.len()));
         if !sel.is_empty() {
             let files: Vec<u64> = sel.iter().filter_map(|&i| pane.entries[i].size).collect();
             // A size only when files are selected (folders have none without scanning them).
             s = if files.is_empty() {
-                format!("{s}   ·   {}", tr_args("selected-n", &[("count", Arg::Str(num(sel.len())))]))
+                format!("{s}   ·   {}", tr_args("selected-n", &[("count", Arg::Str(count(sel.len() as u64)))]))
             } else {
-                format!("{s}   ·   {}", tr_args("selected", &[("count", Arg::Str(num(sel.len()))), ("size", Arg::from(format_size(files.iter().sum())))]))
+                format!(
+                    "{s}   ·   {}",
+                    tr_args("selected", &[("count", Arg::Str(count(sel.len() as u64))), ("size", Arg::from(format_size(files.iter().sum())))])
+                )
             };
         }
         if !pane.filter.is_empty() {
-            s = format!("{s}   ·   {}", tr_args("filtered", &[("total", Arg::Str(num(pane.entries.len())))]));
+            s = format!("{s}   ·   {}", tr_args("filtered", &[("total", Arg::Str(count(pane.entries.len() as u64)))]));
         }
         st.set_text(&s);
     }
@@ -862,6 +921,10 @@ impl App {
             self.navigate(w, p, t);
             return;
         }
+        // Opening dozens of programs is hardly ever meant (Explorer does not do it either).
+        if items.len() > 15 && !dialogs::ask_yes_no(Some(w.hwnd), &tr_args("open-many", &[("count", Arg::Str(num(items.len())))]), &tr("app-title")) {
+            return;
+        }
         for (_, target, _) in items {
             if let Some(t) = target {
                 ops::open(w.hwnd, &t);
@@ -955,7 +1018,9 @@ impl App {
             v.push((M_COPY_PATH, tr("copy-path")));
             v.push((M_ZIP, tr("compress-zip")));
             v.push((M_7Z, tr("compress-7z")));
-            if paths.len() == 1 && !pane.entries[sel[0]].dir && crate::tools::is_archive(&paths[0]) {
+            if paths.len() == 1 && !pane.entries[sel[0]].dir && crate::tools::is_archive(&paths[0])
+            /* (does not download it) */
+            {
                 v.push((M_EXTRACT, tr("extract-here")));
             }
             if paths.iter().zip(&sel).any(|(_, &i)| !pane.entries[i].dir) {
@@ -1126,14 +1191,16 @@ impl App {
         self.status_note(&tr_args("searching", &[("query", Arg::from(q.clone()))]));
         std::thread::spawn(move || {
             let scope = root.display().to_string();
-            let (entries, total, via_find) = match lbf_ipc::find::search(&q, Some(&scope), MAX_RESULTS) {
-                Some(r) => (r.hits.into_iter().map(|h| result_entry(PathBuf::from(h.p), h.d, (!h.d).then_some(h.s), h.m)).collect(), r.total, true),
+            let (entries, total, via_find, whole) = match lbf_ipc::find::search(&q, Some(&scope), MAX_RESULTS) {
+                Some(r) => {
+                    (r.hits.into_iter().map(|h| result_entry(PathBuf::from(h.p), h.d, (!h.d).then_some(h.s), h.m)).collect(), r.total, true, !r.building)
+                }
                 None => {
-                    let (e, t) = walk_search(&root, &q, hidden, MAX_RESULTS);
-                    (e, t, false)
+                    let (e, t, whole) = walk_search(&root, &q, hidden, MAX_RESULTS);
+                    (e, t, false, whole)
                 }
             };
-            h.post(MSG_SEARCH, (p, g, q, entries, total, via_find));
+            h.post(MSG_SEARCH, (p, g, q, entries, total, via_find, whole));
         });
     }
 
@@ -1172,12 +1239,12 @@ impl App {
         let p = self.focus;
         let sel = self.selected(p);
         let [i] = sel.as_slice() else {
-            self.prev[0].set_text(&if sel.is_empty() { String::new() } else { tr_args("selected-n", &[("count", Arg::Str(num(sel.len())))]) });
+            self.prev[0].set_text(&if sel.is_empty() { String::new() } else { tr_args("selected-n", &[("count", Arg::Str(count(sel.len() as u64)))]) });
             return;
         };
         let e = &self.panes[p].entries[*i];
         let path = self.selected_paths(p).pop();
-        let mut info = e.name.clone();
+        let mut info = lbf_i18n::ltr(&e.name);
         if !e.kind.is_empty() {
             info = format!("{info}\r\n{}", e.kind);
         }
@@ -1256,21 +1323,92 @@ impl App {
         }
     }
 
+    /// Notes which item is being renamed.
+    fn begin_edit(&mut self, p: usize, row: usize) {
+        let pane = &mut self.panes[p];
+        let e = pane.rows.get(row).and_then(|&i| pane.entries.get(i));
+        pane.editing = e.map(|e| Editing { name: e.name.clone(), child: e.child.clone(), full: e.full.clone() });
+    }
+
+    /// Selects the name without its extension, as Explorer does.
+    fn select_stem(&self, p: usize) {
+        let Some(pane) = self.panes.get(p) else { return };
+        let edit = send(pane.list.0, LVM_GETEDITCONTROL, 0, 0);
+        let Some(name) = pane.editing.as_ref().map(|e| &e.name).filter(|_| edit != 0) else { return };
+        let dir = pane.entries.iter().any(|e| e.dir && e.name == *name);
+        let end = name.rfind('.').filter(|&d| d > 0 && !dir).map_or(-1, |d| name[..d].encode_utf16().count() as isize);
+        let edit = Ctl(HWND(edit as *mut _));
+        if edit.text() != *name {
+            // The box starts with the text of the list, which has direction marks in Persian.
+            edit.set_ltr();
+            edit.set_text(name);
+        }
+        send(edit.0, EM_SETSEL, 0, end);
+    }
+
+    /// Starts renaming the focused item. Posted: the list asks for the name to put into the box, and that question does
+    /// not reach us while a key or command is being handled (the box would open empty).
     fn rename_focused(&self, p: usize) {
         let list = self.panes[p].list.0;
         let row = send(list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
         if row >= 0 {
             let _ = list_focus(list);
-            let edit = send(list, LVM_EDITLABELW, row as usize, 0);
-            // Select the name without its extension (the begin-edit notification cannot do it from here).
-            let pane = &self.panes[p];
-            if edit != 0
-                && let Some(e) = pane.rows.get(row as usize).map(|&i| &pane.entries[i])
-                && !e.dir
-                && let Some(dot) = e.name.rfind('.').filter(|&d| d > 0)
-            {
-                send(HWND(edit as *mut _), EM_SETSEL, 0, e.name[..dot].encode_utf16().count() as isize);
+            // SAFETY: a message to our own list view.
+            unsafe {
+                let _ = PostMessageW(Some(list), LVM_EDITLABELW, WPARAM(row as usize), LPARAM(0));
             }
+        }
+    }
+
+    /// Renames the item whose name was edited. It is found by its own folder and name, never by its row.
+    fn finish_rename(&mut self, w: Win, p: usize, e: Editing, new: &str) {
+        if new.is_empty() || new == e.name {
+            return;
+        }
+        if self.panes[p].on_disk {
+            // In the background: questions about conflicts and slow network folders must not freeze the window.
+            let dir = self.panes[p].shown.as_ref().and_then(Pidl::fs_path);
+            let Some(old) = e.full.or_else(|| dir.map(|d| d.join(&e.name))) else { return };
+            self.status_note(&tr("working"));
+            let (h, owner, new) = (w.handle(), w.hwnd.0 as isize, new.to_string());
+            std::thread::spawn(move || {
+                let _com = lbf_win::com::ComGuard::sta();
+                let r = fileops::rename_all(HWND(owner as *mut _), &[(old.clone(), new.clone())], false).map_err(|x| x.message());
+                h.post(MSG_RENAMED, (p, old, new, r));
+            });
+            return;
+        }
+        // Phones, zip files…: only the shell folder itself can do it.
+        let folder = self.panes[p].shown.as_ref().and_then(Pidl::folder);
+        let (Some(folder), Some(k)) = (folder, e.child) else { return };
+        match ops::rename(w.hwnd, &folder, &k, new, false) {
+            Ok(()) => {
+                self.panes[p].select = vec![new.to_string()];
+                self.load(w, p);
+            }
+            Err(x) if x.code().0 != 0x800704C7u32 as i32 => dialogs::message(Some(w.hwnd), &x.message(), &tr("app-title"), Icon::Warning),
+            Err(_) => {}
+        }
+    }
+
+    fn renamed(&mut self, w: Win, p: usize, old: PathBuf, new: String, r: Result<bool, String>) {
+        self.update_status();
+        if let Err(e) = r {
+            dialogs::message(Some(w.hwnd), &e, &tr("app-title"), Icon::Warning);
+        }
+        // Whether it was cancelled, or got another name because this one was taken, shows on the disk.
+        let there = !old.exists() && old.with_file_name(&new).exists();
+        let Some(pane) = self.panes.get_mut(p) else { return };
+        if pane.search.is_some() {
+            // Results stay; only this one gets its new name.
+            if there && let Some(x) = pane.entries.iter_mut().find(|x| x.full.as_ref() == Some(&old)) {
+                x.full = Some(old.with_file_name(&new));
+                x.name = new;
+            }
+            pane.list.set_item_count(pane.rows.len());
+        } else if pane.shown.as_ref().and_then(Pidl::fs_path).as_deref() == old.parent() {
+            pane.select = vec![new];
+            self.load(w, p);
         }
     }
 
@@ -1281,8 +1419,8 @@ impl App {
             Some(name) => {
                 // Select it and start renaming as soon as it appears.
                 self.panes[p].select = vec![name];
+                self.panes[p].rename_new = true;
                 self.load(w, p);
-                w.set_timer(TIMER_FILTER + 10, 400);
             }
             None => self.status_msg(&tr("new-folder-failed")),
         }
@@ -1379,8 +1517,13 @@ impl App {
     }
 }
 
+/// A count for a text with a singular: `n` chooses the form, `count` is shown.
+pub fn counted(n: usize) -> [(&'static str, Arg); 2] {
+    [("n", Arg::from(n)), ("count", Arg::Str(count(n as u64)))]
+}
+
 /// A walk of `root` for names containing every word of `query` (used when LBF Find is not running).
-fn walk_search(root: &std::path::Path, query: &str, hidden: bool, cap: usize) -> (Vec<Entry>, usize) {
+fn walk_search(root: &std::path::Path, query: &str, hidden: bool, cap: usize) -> (Vec<Entry>, usize, bool) {
     let words: Vec<String> = query.split_whitespace().map(lbf_text::fold).collect();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let mut out = Vec::new();
@@ -1388,7 +1531,7 @@ fn walk_search(root: &std::path::Path, query: &str, hidden: bool, cap: usize) ->
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if std::time::Instant::now() > deadline {
-            break;
+            return (out, total, false);
         }
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for d in rd.flatten() {
@@ -1413,7 +1556,7 @@ fn walk_search(root: &std::path::Path, query: &str, hidden: bool, cap: usize) ->
             }
         }
     }
-    (out, total)
+    (out, total, true)
 }
 
 fn result_entry(path: PathBuf, dir: bool, size: Option<u64>, mtime: u64) -> Entry {
@@ -1713,7 +1856,8 @@ impl Handler for App {
                     fl.select_all();
                 }
             }
-            1 => {
+            // (Code 0. The box in which a name is edited has the number 1, too, and reports every letter.)
+            1 if code == 0 => {
                 // Enter: in the address box go there; in the filter jump to the list; in the list open.
                 // SAFETY: focus query.
                 let focus = unsafe { GetFocus() };
@@ -1897,12 +2041,13 @@ impl Handler for App {
                 self.sort_and_filter(f, false);
                 self.update_status();
             }
-            id if id == TIMER_FILTER + 10 => self.rename_focused(self.focus),
             TIMER_PREVIEW => self.update_preview(w),
             id if (TIMER_REFRESH..TIMER_REFRESH + 2).contains(&id) => {
                 let p = id - TIMER_REFRESH;
                 // Search results stay put: a change in the folder must not replace them (F5 or Esc returns to it).
-                if p < self.panes.len() && self.panes[p].search.is_none() {
+                if p < self.panes.len() && send(self.panes[p].list.0, LVM_GETEDITCONTROL, 0, 0) != 0 {
+                    w.set_timer(id, 300); // not while a name is being typed
+                } else if p < self.panes.len() && self.panes[p].search.is_none() {
                     self.panes[p].select = self.selected(p).iter().map(|&i| self.panes[p].entries[i].name.clone()).collect();
                     self.load(w, p);
                 }
@@ -2012,51 +2157,32 @@ impl Handler for App {
                 None
             }
             LVN_BEGINDRAG | LVN_BEGINRDRAG => {
-                if let Some(folder) = self.panes[p].at().folder() {
-                    let items = self.selected_children(p, &folder);
+                if let Some((folder, items, _)) = self.selection_context(p) {
                     ops::drag(w.hwnd, &folder, &items);
                 }
                 None
             }
             LVN_BEGINLABELEDITW => {
-                // Select the name without its extension, as Explorer does.
-                let edit = send(self.panes[p].list.0, LVM_GETEDITCONTROL, 0, 0);
                 // SAFETY: NMLVDISPINFOW for the item being edited.
                 let di = unsafe { &*(lparam.0 as *const NMLVDISPINFOW) };
-                if let Some(e) = self.panes[p].rows.get(di.item.iItem as usize).map(|&i| &self.panes[p].entries[i])
-                    && !e.dir
-                    && let Some(dot) = e.name.rfind('.').filter(|&d| d > 0)
-                {
-                    let n = e.name[..dot].encode_utf16().count();
-                    send(HWND(edit as *mut _), EM_SETSEL, 0, n as isize);
-                }
+                self.begin_edit(p, di.item.iItem as usize);
+                w.handle().signal(MSG_EDIT_STEM, p);
                 Some(LRESULT(0))
             }
             LVN_ENDLABELEDITW => {
                 // SAFETY: NMLVDISPINFOW with the new text (null when cancelled).
                 let di = unsafe { &*(lparam.0 as *const NMLVDISPINFOW) };
                 if di.item.pszText.is_null() {
+                    self.panes[p].editing = None;
                     return Some(LRESULT(0));
                 }
                 // SAFETY: NUL-terminated text from the control.
                 let new = unsafe { di.item.pszText.to_string().unwrap_or_default() };
-                let Some(&i) = self.panes[p].rows.get(di.item.iItem as usize) else { return Some(LRESULT(0)) };
-                let old = self.panes[p].entries[i].name.clone();
-                if new.trim().is_empty() || new == old {
-                    return Some(LRESULT(0));
-                }
-                if let Some(folder) = self.panes[p].at().folder() {
-                    let kid = if self.panes[p].on_disk { ops::children(&folder, &[old]).pop() } else { self.panes[p].entries[i].child.clone() };
-                    if let Some(k) = kid {
-                        match ops::rename(w.hwnd, &folder, &k, new.trim(), self.panes[p].on_disk) {
-                            Ok(()) => {
-                                self.panes[p].select = vec![new.trim().to_string()];
-                                self.load(w, p);
-                            }
-                            Err(e) if e.code().0 != 0x800704C7u32 as i32 => dialogs::message(Some(w.hwnd), &e.message(), &tr("app-title"), Icon::Warning),
-                            Err(_) => {}
-                        }
-                    }
+                if let Some(e) = self.panes[p].editing.take() {
+                    // Invisible direction marks of our own must never get into a name.
+                    let marks = |c: char| matches!(c, '\u{200E}' | '\u{202A}' | '\u{202C}');
+                    let new: String = if e.name.contains(marks) { new } else { new.chars().filter(|c| !marks(*c)).collect() };
+                    self.finish_rename(w, p, e, new.trim());
                 }
                 Some(LRESULT(0))
             }
@@ -2117,7 +2243,7 @@ impl Handler for App {
         None
     }
 
-    fn on_app(&mut self, w: Win, msg: u32, _wparam: WPARAM, lparam: LPARAM) {
+    fn on_app(&mut self, w: Win, msg: u32, wparam: WPARAM, lparam: LPARAM) {
         match msg {
             MSG_INIT => {
                 self.started = true;
@@ -2133,21 +2259,28 @@ impl Handler for App {
             }
             MSG_LISTED => {
                 // SAFETY: posted with (usize, u64, Option<Listing>).
-                let (p, g, r) = unsafe { lbf_ui::post::take::<(usize, u64, Option<Listing>)>(lparam) };
+                let (p, g, r) = unsafe { lbf_ui::post::take::<(usize, u64, Option<(Listing, Vec<usize>)>)>(lparam) };
                 if p >= self.panes.len() || self.panes[p].gen_ != g {
+                    return;
+                }
+                if self.panes[p].shown.is_some() && !self.panes[p].entries.is_empty() && send(self.panes[p].list.0, LVM_GETEDITCONTROL, 0, 0) != 0 {
+                    // A name is being typed: new contents would close the box and lose it. Refresh again afterwards.
+                    self.panes[p].loading = false;
+                    w.set_timer(TIMER_REFRESH + p, 300);
                     return;
                 }
                 let pane = &mut self.panes[p];
                 pane.loading = false;
                 match r {
-                    Some(l) => {
+                    Some((l, o)) => {
                         pane.entries = l.entries;
+                        pane.order = o;
                         pane.on_disk = l.on_disk;
                     }
                     None => {
                         // Could not open it: go back where we were.
                         let name = pane.at().display_name();
-                        pane.entries.clear();
+                        pane.empty();
                         let tab = &mut pane.tabs[pane.cur];
                         if let Some(prev) = tab.back.pop() {
                             tab.at = prev;
@@ -2199,6 +2332,9 @@ impl Handler for App {
                     }
                 }
                 self.panes[p].select.clear();
+                if std::mem::take(&mut self.panes[p].rename_new) && first.is_some() {
+                    self.rename_focused(p);
+                }
                 self.request_sizes(w, p);
                 self.update_status();
                 // SAFETY: repaint.
@@ -2241,13 +2377,14 @@ impl Handler for App {
             }
             MSG_SEARCH => {
                 // SAFETY: posted with (usize, u64, String, Vec<Entry>, usize, bool).
-                let (p, g, q, entries, total, via_find) = unsafe { lbf_ui::post::take::<(usize, u64, String, Vec<Entry>, usize, bool)>(lparam) };
+                let (p, g, q, entries, total, via_find, whole) = unsafe { lbf_ui::post::take::<(usize, u64, String, Vec<Entry>, usize, bool, bool)>(lparam) };
                 if p >= self.panes.len() || self.panes[p].gen_ != g {
                     return;
                 }
                 self.find_ok = via_find;
                 let pane = &mut self.panes[p];
                 pane.loading = false;
+                pane.empty();
                 pane.entries = entries;
                 pane.on_disk = true;
                 pane.search = Some(q.clone());
@@ -2265,11 +2402,17 @@ impl Handler for App {
                     }
                 }
                 let shown = self.panes[p].rows.len();
-                let mut s = tr_args("results", &[("count", Arg::Str(num(total))), ("query", Arg::from(q))]);
+                let mut s = {
+                    let [n, shown] = counted(total);
+                    tr_args("results", &[n, shown, ("query", Arg::from(lbf_i18n::ltr(&q)))])
+                };
                 if total > shown {
-                    s = format!("{s} · {}", tr_args("results-shown", &[("shown", Arg::Str(num(shown)))]));
+                    s = format!("{s} · {}", tr_args("results-shown", &[("shown", Arg::Str(count(shown as u64)))]));
                 }
                 s = format!("{s} · {}", tr(if via_find { "via-find" } else { "via-walk" }));
+                if !whole {
+                    s = format!("{s} · {}", tr("results-partial"));
+                }
                 self.status_note(&s);
             }
             MSG_SIZES => {
@@ -2286,6 +2429,12 @@ impl Handler for App {
                         let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(pane.list.0), None, false);
                     }
                 }
+            }
+            MSG_EDIT_STEM => self.select_stem(wparam.0),
+            MSG_RENAMED => {
+                // SAFETY: posted with (usize, PathBuf, String, Result<bool, String>).
+                let (p, old, new, r) = unsafe { lbf_ui::post::take::<(usize, PathBuf, String, Result<bool, String>)>(lparam) };
+                self.renamed(w, p, old, new, r);
             }
             MSG_OPDONE => {
                 // SAFETY: posted with (u16, Result<(String, Option<PathBuf>), String>).

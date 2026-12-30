@@ -85,3 +85,5 @@ reg-verb = «باز کردن در LBF Files» در منوی پوشه‌ها
 reg-default = باز کردن پوشه‌ها در LBF Files
 reg-default-ask = پوشه‌ها به‌جای File Explorer در LBF Files باز شوند؟
     دوبار کلیک روی پوشه یا درایو (روی میزکار، در Explorer یا از برنامه‌های دیگر) LBF Files را باز می‌کند. Win+E و دکمهٔ Explorer در نوار وظیفه همچنان File Explorer را باز می‌کنند. این فقط برای حساب شماست و هر وقت بخواهید از همین منو (یا با «lbffiles --unregister») برمی‌گردد.
+open-many = { $count } مورد با هم باز شود؟
+results-partial = همه‌جا جستجو نشد

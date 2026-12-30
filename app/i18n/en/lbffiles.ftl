@@ -5,7 +5,10 @@ col-type = Type
 col-size = Size
 filter-cue = Filter, or Enter to search subfolders…
 loading = Loading…
-items = { $count } items
+items = { $n ->
+    [one] 1 item
+   *[other] { $count } items
+}
 selected = { $count } selected ({ $size })
 filtered = filtered from { $total }
 not-found = Windows cannot find “{ $path }”.
@@ -38,7 +41,10 @@ copy-all = Copy all
 working = Working…
 searching = Searching for “{ $query }”…
 search-disk-only = Search works in folders on disk.
-results = { $count } results for “{ $query }”
+results = { $n ->
+    [one] 1 result
+   *[other] { $count } results
+} for “{ $query }”
 results-shown = first { $shown } shown
 via-find = instant, from LBF Find
 via-walk = searched the folders (start LBF Find for instant results)
@@ -57,8 +63,14 @@ batch-ext = Change extensions too
 batch-go = Rename
 batch-old = Name
 batch-new = New name
-batch-ready = { $count } names change. One Ctrl+Z in Explorer or here undoes all of them.
-batch-problems = { $count } names cannot be used — fix them first.
+batch-ready = { $n ->
+    [one] 1 name changes.
+   *[other] { $count } names change.
+} Ctrl+Z in Explorer or here undoes it (swapped names: twice).
+batch-problems = { $n ->
+    [one] 1 name cannot be used — fix it first.
+   *[other] { $count } names cannot be used — fix them first.
+}
 case-keep = Case unchanged
 case-lower = lower case
 case-upper = UPPER CASE
@@ -85,3 +97,5 @@ reg-verb = “Open in LBF Files” on folder menus
 reg-default = Open folders in LBF Files
 reg-default-ask = Open folders in LBF Files instead of File Explorer?
     Double-clicking a folder or drive (on the desktop, in Explorer, from other apps) will open LBF Files. Win+E and the Explorer taskbar button still open File Explorer. This is for your account only and can be undone from this menu at any time (or with “lbffiles --unregister”).
+open-many = Open { $count } items at once?
+results-partial = not everything was searched

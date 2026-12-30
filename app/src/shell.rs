@@ -502,17 +502,18 @@ mod speed {
         for p in [r"C:\Windows\System32", r"C:\Windows\WinSxS", "shell:MyComputerFolder", "shell:RecycleBinFolder"] {
             let at = super::Pidl::parse(p).unwrap();
             let t = std::time::Instant::now();
-            let mut l = super::list(&at, true).unwrap();
+            let l = super::list(&at, true).unwrap();
             let listed = t.elapsed();
-            super::sort_entries(&mut l.entries, |a, b, n| b.dir.cmp(&a.dir).then(n));
+            let _ = super::sorted(&l.entries, |a, b, n| b.dir.cmp(&a.dir).then(n));
             eprintln!("{p}: {} items listed in {listed:?}, sorted at {:?}", l.entries.len(), t.elapsed());
         }
     }
 }
 
-/// Sorts with a comparator that also gets each entry's name ready for `StrCmpLogicalW` (converted once, not per
-/// comparison — 10× faster for folders with tens of thousands of items).
-pub fn sort_entries(entries: &mut Vec<Entry>, mut cmp: impl FnMut(&Entry, &Entry, std::cmp::Ordering) -> std::cmp::Ordering) {
+/// The order of `entries` by a comparator that also gets each entry's name ready for `StrCmpLogicalW` (converted once,
+/// not per comparison — 10× faster for folders with tens of thousands of items). The entries themselves stay where
+/// they are: background work (icons, thumbnails, sizes) refers to them by position.
+pub fn sorted(entries: &[Entry], mut cmp: impl FnMut(&Entry, &Entry, std::cmp::Ordering) -> std::cmp::Ordering) -> Vec<usize> {
     let keys: Vec<Vec<u16>> = entries.iter().map(|e| lbf_win::wide(&e.name)).collect();
     let mut idx: Vec<usize> = (0..entries.len()).collect();
     idx.sort_by(|&a, &b| {
@@ -520,6 +521,5 @@ pub fn sort_entries(entries: &mut Vec<Entry>, mut cmp: impl FnMut(&Entry, &Entry
         let by_name = unsafe { StrCmpLogicalW(PCWSTR(keys[a].as_ptr()), PCWSTR(keys[b].as_ptr())) }.cmp(&0);
         cmp(&entries[a], &entries[b], by_name)
     });
-    let mut old: Vec<Option<Entry>> = std::mem::take(entries).into_iter().map(Some).collect();
-    *entries = idx.into_iter().filter_map(|i| old[i].take()).collect();
+    idx
 }

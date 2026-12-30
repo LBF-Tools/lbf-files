@@ -19,6 +19,8 @@ pub fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 /// Compresses `sources` into an archive next to them; the name follows the single item or the folder.
 pub fn compress(sources: &[PathBuf], dir: &Path, fmt: Format) -> Result<PathBuf, String> {
     let stem = match sources {
+        // Folders keep what looks like an extension: "Project v1.2".
+        [one] if one.is_dir() => one.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".into()),
         [one] => one.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".into()),
         _ => dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "archive".into()),
     };
@@ -37,8 +39,16 @@ pub fn extract_here(archive: &Path) -> Result<PathBuf, String> {
     Ok(if dest == parent { report.top.unwrap_or(dest) } else { dest })
 }
 
+/// Only a placeholder is on this disk (OneDrive and others): reading it would download the whole file.
+pub fn in_cloud(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    p.symlink_metadata().is_ok_and(|m| m.file_attributes() & (OFFLINE | RECALL_ON_DATA_ACCESS) != 0)
+}
+
 pub fn is_archive(p: &Path) -> bool {
-    lbf_archive::detect(p).is_some()
+    !in_cloud(p) && lbf_archive::detect(p).is_some()
 }
 
 /// Hashes of each file (CRC32, MD5, SHA-1, SHA-256, BLAKE3) as text ready to copy.

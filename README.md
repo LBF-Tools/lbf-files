@@ -31,7 +31,7 @@
 - **Bookmarks** at the top of the tree: Ctrl+B bookmarks the current folder (again to remove), Ctrl+1…9 jumps to them;
   right-click a tree item to bookmark it or open it in a new tab.
 - **Batch rename** (select several, F2): find and replace, text before and after (`#` = a running number), letter
-  case, with a live preview that flags invalid and duplicate names; applied as one operation that one Ctrl+Z undoes.
+  case, with a live preview that flags invalid and duplicate names; applied as one operation that one Ctrl+Z undoes (two if names are swapped).
 - **Copy to… / Move to…** any folder from the context menu.
 - **Archive preview:** ZIP, 7z, TAR, CAB… files list their contents in the preview pane.
 - **Open folders in LBF Files** (opt-in, ☰ menu): add "Open in LBF Files" to folder and drive menus, and optionally
@@ -41,5 +41,11 @@
 - Tabs are restored next time. English and Persian (right-to-left) UI.
 
 `lbffiles [folder …]` · `lbffiles --unregister` (undo "open folders in LBF Files")
+
+## Install
+
+Portable: download the zip from [Releases](https://github.com/LBF-Tools/lbf-files/releases), extract it anywhere and run
+`lbffiles.exe`. The program is not signed yet, so Windows SmartScreen may warn on first start; `SHA256SUMS` on the release
+page lets you check the download.
 
 MIT License.

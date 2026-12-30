@@ -2,8 +2,7 @@
 //! The batch-rename window.
 
 use crate::batch::{self, Case, Rules};
-use crate::shell::Pidl;
-use lbf_i18n::{Arg, num, tr, tr_args};
+use lbf_i18n::{tr, tr_args};
 use lbf_ui::layout::Rect;
 use lbf_ui::theme::TextColor;
 use lbf_ui::window::{self, WindowSpec};
@@ -45,7 +44,7 @@ struct BatchWin {
 pub fn open(items: Vec<(PathBuf, bool)>, others: HashSet<String>) {
     let spec = WindowSpec {
         class: "LBF.Files.Batch".into(),
-        title: tr_args("batch-title", &[("count", Arg::Str(num(items.len())))]),
+        title: tr_args("batch-title", &crate::gui::counted(items.len())),
         width: 760,
         height: 560,
         min_width: 520,
@@ -122,10 +121,10 @@ impl BatchWin {
         }
         if let Some(s) = &self.status {
             if problems > 0 {
-                s.set_text(&tr_args("batch-problems", &[("count", Arg::Str(num(problems)))]));
+                s.set_text(&tr_args("batch-problems", &crate::gui::counted(problems)));
                 s.set_color(Some(TextColor::Bad));
             } else {
-                s.set_text(&tr_args("batch-ready", &[("count", Arg::Str(num(changed)))]));
+                s.set_text(&tr_args("batch-ready", &crate::gui::counted(changed)));
                 s.set_color(Some(TextColor::Muted));
             }
         }
@@ -217,8 +216,7 @@ impl Handler for BatchWin {
                 let (h, owner) = (w.handle(), w.hwnd.0 as isize);
                 std::thread::spawn(move || {
                     let _com = lbf_win::com::ComGuard::sta();
-                    let items: Vec<(Pidl, String)> = pairs.into_iter().filter_map(|(p, n)| Pidl::from_path(&p).map(|x| (x, n))).collect();
-                    let r = crate::fileops::rename_all(HWND(owner as *mut _), &items, false).map_err(|e| e.message());
+                    let r = crate::fileops::rename_all(HWND(owner as *mut _), &pairs, false).map_err(|e| e.message());
                     h.post(MSG_DONE, r);
                 });
             }
@@ -234,10 +232,10 @@ impl Handler for BatchWin {
         match nm.code {
             LVN_GETDISPINFOW => {
                 ListView::fill_dispinfo(lparam, |r, c| match c {
-                    0 => self.items.get(r).and_then(|(p, _)| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    0 => self.items.get(r).and_then(|(p, _)| p.file_name()).map(|n| lbf_i18n::ltr(&n.to_string_lossy())).unwrap_or_default(),
                     _ => match self.bad.get(r).copied().flatten() {
-                        Some(k) => format!("{}   ⚠ {}", self.news.get(r).cloned().unwrap_or_default(), tr(k)),
-                        None => self.news.get(r).cloned().unwrap_or_default(),
+                        Some(k) => format!("{}   ⚠ {}", lbf_i18n::ltr(self.news.get(r).map_or("", |n| n)), tr(k)),
+                        None => lbf_i18n::ltr(self.news.get(r).map_or("", |n| n)),
                     },
                 });
                 Some(LRESULT(0))

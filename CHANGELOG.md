@@ -1,7 +1,17 @@
 # Changelog
 
-## 1.0.0 — unreleased
+## 0.9.0 — unreleased
 
+- Checked before the first release (2026-12-30). Fixed, all of them serious:
+  - **Delete, copy or move right after changing the folder** worked with the names of the old list in the new folder.
+  - **Renaming with F2:** the box opened empty, and every letter typed also opened the file.
+  - **Renaming or dragging a search result** took a file of the same name in the searched folder instead.
+  - A refresh while a name was typed, or a slow listing after "New folder", could rename another file or lose the name.
+  - Sorting and filtering kept row numbers selected, not files.
+  - Batch rename with names others still have (1 → 2, 2 → 3) and swapped names.
+- Also: names in the right order in Persian, folders like "v1.2" keep their name when compressed, files that are only in the
+  cloud are not downloaded for a menu or preview, thumbnails no longer pile up in memory, a question before opening more
+  than 15 files, a search that was cut short says so.
 - Extracting never replaces an existing file or folder: the new one becomes "name (2)" and is the one selected.
 - Fix: renaming a file on disk with "Hide extensions for known file types" on no longer doubles the extension
   (`a.txt` → `b.txt` gave `b.txt.txt`); disk renames now pass the exact file name to the shell.
