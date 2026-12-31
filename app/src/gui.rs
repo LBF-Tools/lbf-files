@@ -1701,7 +1701,7 @@ impl Handler for App {
         self.thumb_size = w.s(96);
         // SAFETY: an image list we own for the thumbnails view (slot 0: blank placeholder).
         unsafe {
-            let il = ImageList_Create(self.thumb_size, self.thumb_size, ILC_COLOR32, 64, 64);
+            let il = ImageList_Create(self.thumb_size, self.thumb_size, lbf_ui::picture::IMAGE_LIST, 64, 64);
             self.thumb_list = il.0 as isize;
         }
         lbf_ui::app::set_accelerators(

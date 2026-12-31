@@ -96,7 +96,8 @@ pub fn thumbnail(item: &Pidl, size: i32) -> Option<isize> {
     // SAFETY: COM on this worker thread; the returned bitmap is converted and released.
     unsafe {
         let f: IShellItemImageFactory = SHCreateItemFromIDList(item.as_ptr()).ok()?;
-        let b = f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK).ok()?;
+        // Without BIGGERSIZEOK: a bigger picture would be cut off by `square`.
+        let b = f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_RESIZETOFIT).ok()?;
         let sq = square(b, size);
         let _ = DeleteObject(HGDIOBJ(b.0));
         sq.map(|h| h.0 as isize)

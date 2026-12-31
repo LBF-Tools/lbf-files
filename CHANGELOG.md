@@ -9,7 +9,8 @@
   - A refresh while a name was typed, or a slow listing after "New folder", could rename another file or lose the name.
   - Sorting and filtering kept row numbers selected, not files.
   - Batch rename with names others still have (1 → 2, 2 → 3) and swapped names.
-- Also: names in the right order in Persian, folders like "v1.2" keep their name when compressed, files that are only in the
+- Thumbnails and the picture preview often showed only the top left corner of a picture.
+- Also: names in the right order in Persian, thumbnails no longer mirrored there, folders like "v1.2" keep their name when compressed, files that are only in the
   cloud are not downloaded for a menu or preview, thumbnails no longer pile up in memory, a question before opening more
   than 15 files, a search that was cut short says so.
 - Extracting never replaces an existing file or folder: the new one becomes "name (2)" and is the one selected.
