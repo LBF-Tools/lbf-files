@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 — unreleased
+## 0.9.0 — 2027-01-01
 
 - Checked before the first release (2026-12-30). Fixed, all of them serious:
   - **Delete, copy or move right after changing the folder** worked with the names of the old list in the new folder.
