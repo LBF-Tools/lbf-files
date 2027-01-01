@@ -2194,6 +2194,10 @@ impl Handler for App {
         if let Some(r) = ops::menu_message(msg, wparam, lparam) {
             return Some(r);
         }
+        if msg == WM_ENDSESSION && wparam.0 != 0 && self.started {
+            // Windows signs out or restarts and does not close windows first.
+            self.save_settings();
+        }
         if msg == WM_DRAWITEM {
             // SAFETY: WM_DRAWITEM carries a DRAWITEMSTRUCT.
             let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
