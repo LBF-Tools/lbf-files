@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.1 — unreleased
+## 0.9.1 — 2027-01-01
 
 - Fixed: the open tabs, and changed columns, were forgotten when Windows signed out, shut down or restarted.
 
